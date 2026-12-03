@@ -1,7 +1,5 @@
 /**
  * Xray-Sing — Hysteria2 (UDP) + VLESS-WS (TCP) on one public port.
- * Optional Cloudflare Argo. Panel: http://HOST:PORT/sub
- * MIT License
  */
 const express = require("express");
 const axios = require("axios");
@@ -13,16 +11,27 @@ const http = require("http");
 const crypto = require("crypto");
 const { exec, execSync, spawn, spawnSync } = require("child_process");
 
+function normalizeSubPath(rawPath) {
+    const cleaned = String(rawPath || "").trim().replace(/^\/+|\/+$/g, "");
+    return cleaned || "sub";
+}
+
+function defaultDataDir() {
+    const home = os.homedir() || "/root";
+    return path.join(home, ".cache", "xray-sing");
+}
+
 // ========== CONFIGURATION ==========
 // Public port: TCP = HTTP panel + WS proxy; UDP = Hysteria2.
 // VLESS-WS is local-only; Express proxies WebSocket upgrades to it.
 const _publicPort = parseInt(process.env.SB_PORT || process.env.SERVER_PORT || process.env.PORT || "2705", 10);
 const _defaultUuid = process.env.UUID || crypto.randomUUID();
+const _subPath = normalizeSubPath(process.env.SUB_PATH || "sub");
 
 const CONFIG = {
     UUID: _defaultUuid,
-    FILE_PATH: process.env.FILE_PATH || path.join(os.tmpdir(), "xray-sing"),
-    SUB_PATH: process.env.SUB_PATH || "sub",
+    FILE_PATH: process.env.FILE_PATH || defaultDataDir(),
+    SUB_PATH: _subPath,
     PORT: _publicPort,
     NAME: process.env.NAME || "vless",
 
@@ -151,13 +160,48 @@ class Logger {
         try {
             process.stdout.write("\x1B[2J\x1B[3J\x1B[H\x1Bc");
         } catch { /* ignore */ }
-        // Panels that ignore ANSI still get a visual break
         console.log("\n".repeat(8));
     }
 }
 
 // ========== SYSTEM UTILITIES ==========
 class SystemUtils {
+    /**
+     * Check free space in MB for target directory
+     */
+    static getAvailableSpaceMb(targetDir) {
+        try {
+            const checkPath = fs.existsSync(targetDir) ? targetDir : path.dirname(targetDir);
+            if (typeof fs.statfsSync === "function") {
+                const st = fs.statfsSync(checkPath);
+                const availBytes = Number(st.bavail) * Number(st.bsize);
+                if (Number.isFinite(availBytes) && availBytes >= 0) {
+                    return Math.floor(availBytes / (1024 * 1024));
+                }
+            }
+        } catch { /* ignore */ }
+
+        try {
+            const r = spawnSync("df", ["-Pm", targetDir], { encoding: "utf8", timeout: 4000 });
+            if (r.status === 0 && r.stdout) {
+                const lines = r.stdout.trim().split("\n");
+                if (lines.length >= 2) {
+                    const cols = lines[lines.length - 1].trim().split(/\s+/);
+                    const avail = parseInt(cols[3], 10);
+                    if (!Number.isNaN(avail)) return avail;
+                }
+            }
+        } catch { /* ignore */ }
+
+        return null;
+    }
+
+    static hasEnoughSpace(targetDir, requiredMb = 80) {
+        const availMb = this.getAvailableSpaceMb(targetDir);
+        if (availMb === null) return true;
+        return availMb >= requiredMb;
+    }
+
     /**
      * Get public IP address synchronously
      */
@@ -211,7 +255,6 @@ class SystemUtils {
             .replace(/^_|_$/g, '')
             .slice(0, 48) || 'UNKNOWN';
 
-        // 1) Cloudflare speed meta (JSON)
         try {
             const r = spawnSync('curl', ['-sS', '--max-time', '6', 'https://speed.cloudflare.com/meta'], {
                 encoding: 'utf8',
@@ -219,7 +262,6 @@ class SystemUtils {
             });
             if (r.status === 0 && r.stdout) {
                 const j = JSON.parse(r.stdout);
-                // Typical fields: colo, city, clientIp, asOrganization / asn
                 const org = j.asOrganization || j.asn || j.clientAsn || '';
                 const city = j.city || j.colo || '';
                 const label = [org, city].filter(Boolean).join('-');
@@ -229,7 +271,6 @@ class SystemUtils {
             // continue
         }
 
-        // 2) ipinfo.io
         try {
             const r = spawnSync('curl', ['-sS', '--max-time', '6', 'https://ipinfo.io/json'], {
                 encoding: 'utf8',
@@ -244,7 +285,6 @@ class SystemUtils {
             // continue
         }
 
-        // 3) ip-api.com
         try {
             const r = spawnSync('curl', ['-sS', '--max-time', '6', 'http://ip-api.com/json/?fields=status,isp,org,as,city,country'], {
                 encoding: 'utf8',
@@ -264,9 +304,6 @@ class SystemUtils {
         return 'UNKNOWN';
     }
 
-    /**
-     * Ensure directory exists
-     */
     static ensureDirectory(dirPath) {
         if (!fs.existsSync(dirPath)) {
             fs.mkdirSync(dirPath, { recursive: true });
@@ -274,14 +311,10 @@ class SystemUtils {
         }
     }
 
-    /**
-     * Download file with progress
-     */
     static downloadFile(fileName, fileUrl) {
         return new Promise((resolve, reject) => {
             const filePath = path.join(CONFIG.FILE_PATH, fileName);
 
-            // Skip download only if a reasonably sized binary already exists
             try {
                 const minSize = (fileName === "web" || fileName === "bot") ? 500 * 1024 : 1024;
                 if (fs.existsSync(filePath) && fs.statSync(filePath).size >= minSize) {
@@ -293,7 +326,19 @@ class SystemUtils {
                 // continue to download
             }
 
+            if (!this.hasEnoughSpace(CONFIG.FILE_PATH, 50)) {
+                return reject(`Download error ${fileName}: insufficient disk space in ${CONFIG.FILE_PATH}`);
+            }
+
             const writer = fs.createWriteStream(filePath);
+            let settled = false;
+            const fail = (msg) => {
+                if (settled) return;
+                settled = true;
+                try { writer.destroy(); } catch { /* ignore */ }
+                fs.unlink(filePath, () => {});
+                reject(msg);
+            };
 
             axios({
                 method: 'get',
@@ -302,35 +347,30 @@ class SystemUtils {
                 timeout: 30000
             })
             .then(response => {
+                response.data.on('error', err => fail(`Download error ${fileName}: ${err.message}`));
                 response.data.pipe(writer);
 
                 writer.on('finish', () => {
-                    writer.close();
-                    fs.chmodSync(filePath, 0o755);
+                    if (settled) return;
+                    settled = true;
+                    try { fs.chmodSync(filePath, 0o755); } catch { /* ignore */ }
                     Logger.success(`Downloaded: ${fileName}`);
                     resolve(fileName);
                 });
 
-                writer.on('error', err => {
-                    fs.unlink(filePath, () => {});
-                    reject(`Download error ${fileName}: ${err.message}`);
-                });
+                writer.on('error', err => fail(`Download error ${fileName}: ${err.message}`));
             })
             .catch(err => {
-                reject(`Download error ${fileName}: ${err.message}`);
+                fail(`Download error ${fileName}: ${err.message}`);
             });
         });
     }
 
-    /**
-     * Apply system optimizations for better performance
-     */
     static applySystemOptimizations() {
         Logger.step("Applying system optimizations for maximum performance...");
 
         try {
             const optimizations = [
-                // TCP optimizations
                 'sysctl -w net.core.rmem_max=268435456',
                 'sysctl -w net.core.wmem_max=268435456',
                 'sysctl -w net.ipv4.tcp_rmem="4096 87380 268435456"',
@@ -338,21 +378,13 @@ class SystemUtils {
                 'sysctl -w net.core.netdev_max_backlog=100000',
                 'sysctl -w net.core.somaxconn=65535',
                 'sysctl -w net.ipv4.tcp_max_syn_backlog=65535',
-
-                // BBR congestion control
                 'sysctl -w net.ipv4.tcp_congestion_control=bbr',
                 'sysctl -w net.ipv4.tcp_fastopen=3',
                 'sysctl -w net.core.default_qdisc=fq_codel',
-
-                // File descriptor limits
                 'sysctl -w fs.file-max=2097152',
                 'sysctl -w fs.nr_open=2097152',
-
-                // Memory optimizations
                 'sysctl -w net.ipv4.tcp_mem="786432 2097152 3145728"',
                 'sysctl -w net.ipv4.udp_mem="786432 2097152 3145728"',
-
-                // Additional optimizations
                 'sysctl -w net.ipv4.tcp_slow_start_after_idle=0',
                 'sysctl -w net.ipv4.tcp_tw_reuse=1',
                 'sysctl -w net.ipv4.tcp_fin_timeout=30',
@@ -384,9 +416,6 @@ class SystemUtils {
 
 // ========== SB MANAGER (Hysteria2 + VLESS-WS) ==========
 class SbManager {
-    /**
-     * Get server host (domain, IP, or fallback)
-     */
     static async getServerHost() {
         if (CONFIG.SB_DOMAIN) {
             Logger.info(`Using domain: ${CONFIG.SB_DOMAIN}`);
@@ -403,13 +432,9 @@ class SbManager {
         return CONFIG.SB_HOST;
     }
 
-    /**
-     * Ensure TLS certificates exist (used by Hysteria2)
-     */
     static ensureCertificates() {
         SystemUtils.ensureDirectory(PATHS.SB_CERT_DIR);
 
-        // Use external certificates if provided
         if (process.env.EXTERNAL_CERT && process.env.EXTERNAL_KEY &&
             fs.existsSync(process.env.EXTERNAL_CERT) && fs.existsSync(process.env.EXTERNAL_KEY)) {
             Logger.info("Using external TLS certificates");
@@ -419,7 +444,6 @@ class SbManager {
             };
         }
 
-        // Generate self-signed certificates
         if (!fs.existsSync(PATHS.SB_CERT_PATH) || !fs.existsSync(PATHS.SB_KEY_PATH)) {
             Logger.step("Generating self-signed TLS certificate");
             const result = spawnSync("openssl", [
@@ -440,12 +464,14 @@ class SbManager {
         return { cert: PATHS.SB_CERT_PATH, key: PATHS.SB_KEY_PATH };
     }
 
-    /**
-     * Ensure sb binary is downloaded and ready
-     */
     static ensureBinary() {
         if (fs.existsSync(PATHS.SB_BIN)) {
             return true;
+        }
+
+        if (!SystemUtils.hasEnoughSpace(PATHS.SB_BASE_DIR, 60)) {
+            Logger.error(`Insufficient disk space in ${PATHS.SB_BASE_DIR} to download sb`);
+            return false;
         }
 
         SystemUtils.ensureDirectory(PATHS.SB_BASE_DIR);
@@ -453,29 +479,27 @@ class SbManager {
 
         const tarPath = path.join(PATHS.SB_BASE_DIR, TAR_NAME);
 
-        // Download sb
         const curlResult = spawnSync("curl", ["-L", "-sS", "-o", tarPath, DOWNLOAD_URL], {
             timeout: 60000
         });
 
         if (curlResult.status !== 0) {
+            try { fs.unlinkSync(tarPath); } catch { /* ignore */ }
             Logger.error("Failed to download sb");
             return false;
         }
 
-        // Extract archive
         const tarResult = spawnSync("tar", ["-xzf", tarPath, "-C", PATHS.SB_BASE_DIR]);
         if (tarResult.status !== 0) {
+            try { fs.unlinkSync(tarPath); } catch { /* ignore */ }
             Logger.error("Failed to extract sb archive");
             return false;
         }
 
-        // Move binary to correct location
         const extractedDir = path.join(PATHS.SB_BASE_DIR, `sing-box-${CONFIG.SB_VERSION}-linux-${ARCH}`);
         if (fs.existsSync(path.join(extractedDir, "sing-box"))) {
             fs.renameSync(path.join(extractedDir, "sing-box"), PATHS.SB_BIN);
             spawnSync("chmod", ["+x", PATHS.SB_BIN]);
-            // Free disk: remove archive and extracted folder
             try {
                 fs.unlinkSync(tarPath);
                 fs.rmSync(extractedDir, { recursive: true, force: true });
@@ -490,15 +514,9 @@ class SbManager {
         return false;
     }
 
-    /**
-     * Create sing-box configuration
-     * Hysteria2 (UDP) and VLESS-WS (TCP) share the same listen_port.
-     * This is safe because the protocols use different transport layers.
-     */
     static writeConfiguration(cert, key) {
         Logger.step("Creating sb configuration (Hysteria2 + VLESS-WS)");
 
-        // Normalize WS path: must start with / for the transport
         const wsPath = CONFIG.WS_PATH.startsWith('/') ? CONFIG.WS_PATH : `/${CONFIG.WS_PATH}`;
 
         const config = {
@@ -507,7 +525,6 @@ class SbManager {
                 "timestamp": true
             },
             "inbounds": [
-                // ---------- Hysteria2 (UDP / QUIC) on public port ----------
                 {
                     "type": "hysteria2",
                     "tag": "hy2-in",
@@ -538,9 +555,6 @@ class SbManager {
                     "up_mbps": 100,
                     "down_mbps": 100
                 },
-                // ---------- VLESS + WebSocket (TCP) on localhost only ----------
-                // Public clients connect to Express on the public port; Express
-                // proxies WebSocket upgrades to this inbound.
                 {
                     "type": "vless",
                     "tag": "vless-ws-in",
@@ -579,9 +593,6 @@ class SbManager {
         Logger.success(`sb config: HY2 UDP :${CONFIG.SB_PORT} + VLESS-WS 127.0.0.1:${CONFIG.VLESS_LOCAL_PORT}`);
     }
 
-    /**
-     * Start sb process
-     */
     static start() {
         Logger.step("Starting sb...");
 
@@ -590,7 +601,6 @@ class SbManager {
             return null;
         }
 
-        // Validate configuration first
         const checkResult = spawnSync(PATHS.SB_BIN, ["check", "-c", PATHS.SB_JSON], {
             encoding: 'utf8'
         });
@@ -602,14 +612,12 @@ class SbManager {
 
         Logger.success("sb configuration validated");
 
-        // Start sb process
         const logFile = fs.openSync(PATHS.SB_LOG_FILE, 'a');
         const child = spawn(PATHS.SB_BIN, ["run", "-c", PATHS.SB_JSON], {
             stdio: ['ignore', logFile, logFile],
             detached: false,
         });
 
-        // Process event handlers
         child.on("error", (err) => {
             Logger.error(`Failed to start sb: ${err.message}`);
             fs.closeSync(logFile);
@@ -626,7 +634,6 @@ class SbManager {
             }
         });
 
-        // Verify process started successfully
         setTimeout(() => {
             if (child.exitCode === null) {
                 Logger.success("sb started successfully");
@@ -636,13 +643,9 @@ class SbManager {
         return child;
     }
 
-    /**
-     * Initialize sb service
-     */
     static async initialize() {
         Logger.header("SB CONFIGURATION");
 
-        // Display configuration
         Logger.config("Node Name", CONFIG.SB_NAME);
         Logger.config("Public port", CONFIG.SB_PORT);
         Logger.config("VLESS local", CONFIG.VLESS_LOCAL_PORT);
@@ -654,37 +657,28 @@ class SbManager {
         Logger.config("Version", CONFIG.SB_VERSION);
         Logger.config("Architecture", ARCH);
 
-        // Setup certificates
         const certs = this.ensureCertificates();
         if (!certs.cert || !certs.key) {
             Logger.error("Certificate setup failed, skipping sb");
             return null;
         }
 
-        // Download binary
         if (!this.ensureBinary()) {
             Logger.error("Binary download failed, skipping sb");
             return null;
         }
 
-        // Create configuration and start
         this.writeConfiguration(certs.cert, certs.key);
         return this.start();
     }
 
-    /**
-     * Generate shareable links for both Hysteria2 and VLESS-WS
-     */
     static async generateLinks() {
         const isp = await SystemUtils.getISPInfo();
         const serverHost = await this.getServerHost();
         const insecure = process.env.EXTERNAL_CERT ? "0" : "1";
 
-        // Hysteria2 link
         const hy2Url = `hysteria2://${CONFIG.SB_UUID}@${serverHost}:${CONFIG.SB_PORT}/?sni=${CONFIG.SB_SNI}&obfs=salamander&obfs-password=${CONFIG.SB_OBFS_PWD}&insecure=${insecure}#${CONFIG.SB_NAME}-${isp}`;
 
-        // VLESS-WS link (matches the requested format)
-        // path without leading slash in the query to match common client expectations
         const wsPathForLink = CONFIG.WS_PATH.startsWith('/') ? CONFIG.WS_PATH.slice(1) : CONFIG.WS_PATH;
         const vlessWsUrl = `vless://${CONFIG.SB_UUID}@${serverHost}:${CONFIG.SB_PORT}?encryption=none&security=none&type=ws&path=${encodeURIComponent(wsPathForLink)}#${CONFIG.VLESS_NAME}-${isp}`;
 
@@ -699,9 +693,6 @@ class SbManager {
 
 // ========== X MANAGER ==========
 class XManager {
-    /**
-     * Create X configuration
-     */
     static createConfiguration() {
         Logger.step("Creating X configuration");
 
@@ -775,20 +766,13 @@ class XManager {
         Logger.success("X configuration created");
     }
 
-    /**
-     * Get system architecture
-     */
     static getSystemArchitecture() {
         const arch = os.arch();
         return (arch === 'arm' || arch === 'arm64' || arch === 'aarch64') ? 'arm' : 'amd';
     }
 
-    /**
-     * Get files to download for current architecture
-     */
     static getFilesForArchitecture(architecture) {
         const isArm = architecture === "arm";
-        // Same mirrors as the original working setup (override with WEB_URL / BOT_URL)
         const webDefault = isArm
             ? "https://arm64.ssss.nyc.mn/web"
             : "https://amd64.ssss.nyc.mn/web";
@@ -802,9 +786,6 @@ class XManager {
         ];
     }
 
-    /**
-     * Remove stale / incomplete binaries so they re-download
-     */
     static purgeBadBinary(fileName, minBytes = 1024 * 500) {
         const p = path.join(CONFIG.FILE_PATH, fileName);
         try {
@@ -815,9 +796,6 @@ class XManager {
         } catch { /* ignore */ }
     }
 
-    /**
-     * Download and setup X components
-     */
     static async downloadAndRun() {
         const architecture = this.getSystemArchitecture();
         const filesToDownload = this.getFilesForArchitecture(architecture);
@@ -827,9 +805,13 @@ class XManager {
             return;
         }
 
-        // Drop truncated downloads from previous ENOSPC runs
         this.purgeBadBinary("web");
         this.purgeBadBinary("bot");
+
+        if (!SystemUtils.hasEnoughSpace(CONFIG.FILE_PATH, 80)) {
+            Logger.warning(`Insufficient disk space in ${CONFIG.FILE_PATH} for Argo/X — skipping download`);
+            return;
+        }
 
         Logger.step(`Downloading files for ${architecture} architecture`);
 
@@ -851,7 +833,6 @@ class XManager {
             }
         });
 
-        // Stop previous instances so ports/logs are clean
         try {
             execSync(`pkill -f "${CONFIG.FILE_PATH}/web" 2>/dev/null || true`, { shell: true });
             execSync(`pkill -f "${CONFIG.FILE_PATH}/bot" 2>/dev/null || true`, { shell: true });
@@ -859,7 +840,6 @@ class XManager {
 
         if (fs.existsSync(path.join(CONFIG.FILE_PATH, "web"))) {
             await this.startXCore();
-            // Let Xray bind ARGO_PORT before cloudflared connects
             await new Promise((r) => setTimeout(r, 2500));
         } else {
             Logger.warning("X core binary missing — skipping X server");
@@ -873,9 +853,6 @@ class XManager {
         }
     }
 
-    /**
-     * Start X core
-     */
     static async startXCore() {
         const webPath = path.join(CONFIG.FILE_PATH, "web");
         const command = `nohup "${webPath}" -c "${PATHS.X_CONFIG}" >/dev/null 2>&1 &`;
@@ -887,9 +864,6 @@ class XManager {
         }
     }
 
-    /**
-     * Start Cloudflared tunnel
-     */
     static async startCloudflared() {
         const botPath = path.join(CONFIG.FILE_PATH, "bot");
         if (!fs.existsSync(botPath)) {
@@ -906,13 +880,10 @@ class XManager {
         } else if (/TunnelSecret/.test(auth)) {
             args = `tunnel --edge-ip-version auto --config "${CONFIG.FILE_PATH}/tunnel.yml" run`;
         } else {
-            // Quick tunnel — domain appears in log as *.trycloudflare.com
-            // Match original working flags + explicit logfile
             args = `tunnel --edge-ip-version auto --no-autoupdate --protocol http2 --logfile "${PATHS.BOOT_LOG}" --loglevel info --url http://127.0.0.1:${CONFIG.ARGO_PORT}`;
         }
 
         try {
-            // Also append process streams in case --logfile is ignored by some builds
             const cmd = `nohup "${botPath}" ${args} >> "${PATHS.BOOT_LOG}" 2>&1 &`;
             exec(cmd);
             Logger.success("Cloudflared tunnel started");
@@ -921,12 +892,8 @@ class XManager {
         }
     }
 
-    /**
-     * Read trycloudflare.com hostname from cloudflared log
-     */
     static parseArgoDomainFromLog(content) {
         if (!content) return null;
-        // Matches: https://foo-bar.trycloudflare.com  or  foo-bar.trycloudflare.com
         const re = /(?:https?:\/\/)?([a-z0-9-]+\.trycloudflare\.com)/gi;
         let match;
         let last = null;
@@ -939,9 +906,6 @@ class XManager {
         return last;
     }
 
-    /**
-     * Poll boot.log until a trycloudflare domain appears (or timeout)
-     */
     static async waitForArgoDomain(timeoutMs = 45000, intervalMs = 2000) {
         const started = Date.now();
         while (Date.now() - started < timeoutMs) {
@@ -959,41 +923,45 @@ class XManager {
         return null;
     }
 
-    /**
-     * Extract Argo tunnel domains
-     */
     static async extractDomains() {
-        let argoDomain;
+        const hasWeb = fs.existsSync(path.join(CONFIG.FILE_PATH, "web"));
+        const hasBot = fs.existsSync(path.join(CONFIG.FILE_PATH, "bot"));
 
-        // Named tunnel: user must set ARGO_DOMAIN
+        if (!hasWeb || !hasBot) {
+            Logger.warning("Argo skipped: required binaries (web/bot) are missing");
+            state.xLinks = [];
+            state.xBase64 = "";
+            return null;
+        }
+
         if (CONFIG.ARGO_AUTH && CONFIG.ARGO_DOMAIN) {
-            argoDomain = CONFIG.ARGO_DOMAIN;
-            Logger.config("ARGO_DOMAIN", argoDomain);
-            await this.generateLinks(argoDomain);
-            return argoDomain;
+            Logger.config("ARGO_DOMAIN", CONFIG.ARGO_DOMAIN);
+            await this.generateLinks(CONFIG.ARGO_DOMAIN);
+            return CONFIG.ARGO_DOMAIN;
         }
 
         if (CONFIG.ARGO_AUTH && !CONFIG.ARGO_DOMAIN) {
             Logger.warning("ARGO_AUTH set without ARGO_DOMAIN — cannot build Argo link host");
+            state.xLinks = [];
+            state.xBase64 = "";
+            return null;
         }
 
         Logger.step("Waiting for Cloudflare quick tunnel domain...");
-        argoDomain = await this.waitForArgoDomain(45000, 2000);
+        const argoDomain = await this.waitForArgoDomain(45000, 2000);
 
         if (!argoDomain) {
-            Logger.warning("Argo domain not found in log — using fallback");
-            argoDomain = "fallback.trycloudflare.com";
-        } else {
-            Logger.config("Argo Domain", argoDomain);
+            Logger.warning("Argo domain not found in log — skipping Argo link");
+            state.xLinks = [];
+            state.xBase64 = "";
+            return null;
         }
 
+        Logger.config("Argo Domain", argoDomain);
         await this.generateLinks(argoDomain);
         return argoDomain;
     }
 
-    /**
-     * Generate X shareable links
-     */
     static async generateLinks(argoDomain) {
         const isp = await SystemUtils.getISPInfo();
 
@@ -1012,34 +980,20 @@ class XManager {
 
 // ========== HTTP SERVER ==========
 class HttpServer {
-    /**
-     * Create Express application (plain HTTP panel)
-     */
     static createApp() {
         const app = express();
+        const subRoute = `/${CONFIG.SUB_PATH}`;
 
         const servePage = (req, res) => this.sendSubscriptionPage(res);
-        app.get("/", servePage);
-        app.get(`/${CONFIG.SUB_PATH}`, servePage);
-        app.get("/sub", servePage);
+        app.get([subRoute, `${subRoute}/`], servePage);
 
-        app.get("/health", (req, res) => {
-            res.json({
-                ok: true,
-                hy2: !!state.sbProcess,
-                port: CONFIG.SB_PORT,
-                vlessLocal: CONFIG.VLESS_LOCAL_PORT
-            });
+        app.use((req, res) => {
+            res.status(404).send("Not Found");
         });
 
         return app;
     }
 
-    /**
-     * Start public HTTP server + WebSocket proxy to local VLESS
-     * Public TCP port is owned by this server (plain http://IP:PORT/sub works).
-     * WS upgrades on the VLESS path are piped to sing-box on 127.0.0.1.
-     */
     static startServer() {
         const app = this.createApp();
         const server = http.createServer(app);
@@ -1060,9 +1014,7 @@ class HttpServer {
                     return;
                 }
 
-                // Pipe client socket ↔ local VLESS-WS (sing-box)
                 const target = net.connect(CONFIG.VLESS_LOCAL_PORT, "127.0.0.1", () => {
-                    // Rebuild the HTTP upgrade request for the backend
                     let reqLines = `${req.method} ${req.url} HTTP/${req.httpVersion}\r\n`;
                     for (let i = 0; i < req.rawHeaders.length; i += 2) {
                         reqLines += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
@@ -1099,11 +1051,7 @@ class HttpServer {
         });
     }
 
-    /**
-     * Send subscription page
-     */
     static sendSubscriptionPage(res) {
-        // Pass raw links; escaping is done inside the HTML builders
         res.send(this.generateHtml(
             state.xLinks.slice(),
             state.sboxLinks.slice(),
@@ -1114,9 +1062,6 @@ class HttpServer {
         ));
     }
 
-    /**
-     * Escape HTML special characters
-     */
     static escapeHtml(text) {
         const map = {
             '&': '&amp;',
@@ -1128,9 +1073,6 @@ class HttpServer {
         return text.replace(/[&<>"']/g, m => map[m]);
     }
 
-    /**
-     * Generate HTML page
-     */
     static generateHtml(xLinks, sboxLinks, vlessWsLinks, xBase64, sboxBase64, vlessWsBase64) {
         const cards = [];
         if (sboxLinks.length > 0) cards.push(this.generateProtocolCard({
@@ -1485,16 +1427,12 @@ function toggleBase64(id) {
 `;
     }
 
-    /**
-     * Unified protocol card
-     */
     static generateProtocolCard({ id, title, subtitle, icon, accent, badges, links, base64 }) {
         const link = links[0] || '';
         const badgesHtml = (badges || []).map((b, i) =>
             `<span class="badge${i === 0 ? ' accent' : ''}">${this.escapeHtml(b)}</span>`
         ).join('');
 
-        // Safe embedding into onclick="copyText(<json>, this)"
         const asJsArg = (s) => this.escapeHtml(JSON.stringify(s || ''));
 
         return `
@@ -1540,14 +1478,10 @@ function toggleBase64(id) {
 
 // ========== MAIN APPLICATION ==========
 class Application {
-    /**
-     * Initialize application
-     */
     static async initialize() {
         SystemUtils.ensureDirectory(CONFIG.FILE_PATH);
         SystemUtils.ensureDirectory(PATHS.SB_BASE_DIR);
 
-        // Persist UUID so restarts keep the same node id when UUID env is unset
         const uuidFile = path.join(CONFIG.FILE_PATH, "uuid.txt");
         if (!process.env.UUID && !process.env.SB_UUID) {
             try {
@@ -1566,7 +1500,6 @@ class Application {
             }
         }
 
-        // Persist OBFS password — critical: random each boot would break client links
         const obfsFile = path.join(CONFIG.FILE_PATH, "obfs.txt");
         if (CONFIG.SB_OBFS_PWD) {
             try { fs.writeFileSync(obfsFile, CONFIG.SB_OBFS_PWD); } catch { /* ignore */ }
@@ -1583,9 +1516,6 @@ class Application {
         }
     }
 
-    /**
-     * Start the application
-     */
     static async start() {
         Logger.header("Xray-Sing starting");
 
@@ -1628,9 +1558,6 @@ class Application {
         await this.printAllLinks();
     }
 
-    /**
-     * Final summary for the user, then clear console after 3 minutes
-     */
     static async printAllLinks() {
         const host = await SbManager.getServerHost();
         const webUrl = `http://${host}:${CONFIG.PORT}/${CONFIG.SUB_PATH}`;
@@ -1691,11 +1618,9 @@ class Application {
             // silent
         }
 
-        // Keep timer on the event loop; clear with no further messages
         const clearTimer = setTimeout(() => {
             Logger.clearConsole();
         }, 3 * 60 * 1000);
-        // Do NOT unref — must fire while the server keeps running
         if (clearTimer.ref) clearTimer.ref();
     }
 }

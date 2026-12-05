@@ -1021,7 +1021,7 @@ class HttpServer {
             search: 'Search pages', menu: 'Menu', close: 'Close',
             stLive: 'Live', stRefresh: 'Refreshing', stPaused: 'Paused', stOffline: 'Offline', stStart: 'Starting',
             hStart: 'Checking the node...', hOk: 'Everything looks healthy', hWarn: 'Core is stopped', hBad: 'Node is not responding',
-            hSub: '{brand} · {host} · {n} protocols',
+            hSub: '{brand} · {host}',
             tLatency: 'Latency', tCore: 'Core', tProtocols: 'Protocols', tPort: 'Public port', tTls: 'TLS', tPayload: 'Payload',
             avg: 'avg', loss: 'loss', peak: 'peak', collecting: 'collecting samples...',
             running: 'Running', stopped: 'Stopped', activeN: '{n} active', shared: 'TCP + UDP · shared',
@@ -1066,7 +1066,7 @@ class HttpServer {
             search: 'Поиск по панели', menu: 'Меню', close: 'Закрыть',
             stLive: 'В сети', stRefresh: 'Обновление', stPaused: 'Пауза', stOffline: 'Недоступен', stStart: 'Запуск',
             hStart: 'Проверяем узел...', hOk: 'Всё работает штатно', hWarn: 'Ядро остановлено', hBad: 'Узел не отвечает',
-            hSub: '{brand} · {host} · протоколов: {n}',
+            hSub: '{brand} · {host}',
             tLatency: 'Задержка', tCore: 'Ядро', tProtocols: 'Протоколы', tPort: 'Публичный порт', tTls: 'TLS', tPayload: 'Данные',
             avg: 'сред', loss: 'потери', peak: 'пик', collecting: 'сбор данных...',
             running: 'Работает', stopped: 'Остановлено', activeN: 'Активно: {n}', shared: 'TCP + UDP · общий',
@@ -1129,8 +1129,6 @@ class HttpServer {
         const intervals = [5000, 10000, 30000]
             .map((ms) => `<option value="${ms}">${this.escapeHtml(String(dict.secN).replace('{n}', ms / 1000))}</option>`).join('');
         const sw = (key, label) => `<div class="dr-row"><span>${T(label)}</span><button class="switch" type="button" role="switch" data-toggle="${key}" aria-checked="false"></button></div>`;
-        const linksTxt = this.escapeHtml(String(dict.linksN).replace('{n}', n));
-        const bytesTxt = this.escapeHtml(String(dict.bytesN).replace('{n}', data.payloadBytes));
         const plain = [subUrl, ...state.hy2Links, ...state.vlessLinks].map((l) => this.escapeHtml(l)).join('\n');
 
         return `<!DOCTYPE html>
@@ -1179,7 +1177,6 @@ class HttpServer {
     <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="${T('menu')}">${ic('menu')}</button>
     <div class="crumbs"><span id="crGroup">${T('grpStatus')}</span><i>›</i><b id="crPage">${T('navDash')}</b></div>
     <div class="top-r">
-      <button class="search" id="searchBtn" type="button">${ic('search')}<span>${T('search')}</span><kbd>Ctrl K</kbd></button>
       <span class="pill is-idle" id="statusPill"><i></i><span id="statusText">${T('stStart')}</span></span>
       <span class="pill pill-brand"><b>${brand}</b><i class="sep"></i><span>${host}</span></span>
     </div>
@@ -1211,7 +1208,7 @@ class HttpServer {
     </section>
 
     <section class="card sub" id="subscription">
-      <div class="card-h"><h2>${ic('link')}${T('subTitle')}</h2><span class="note">${T('subHint')}</span></div>
+      <div class="card-h"><h2>${ic('link')}${T('subTitle')}</h2></div>
       <div class="sub-grid">
         <div>
           <span class="lbl">${T('subLabel')}</span>
@@ -1222,7 +1219,6 @@ class HttpServer {
             <button class="btn btn-line" type="button" data-act="exp">${ic('download')}<span>${T('btnExport')}</span></button>
             <a class="btn btn-ghost" href="${this.escapeHtml(subUrl)}?raw=1" target="_blank" rel="noopener">${ic('zap')}<span>${T('btnRaw')}</span></a>
           </div>
-          <div class="chips"><span class="chip">${T('chipFormat')}</span><span class="chip">${T('subAuto')}</span><span class="chip">${linksTxt}</span><span class="chip">${bytesTxt}</span></div>
         </div>
         <div class="qr-wrap"><div class="qr-mini" id="qrMini" role="button" tabindex="0"></div><p class="qr-cap">${T('scanCap')}</p></div>
       </div>
@@ -1256,13 +1252,6 @@ class HttpServer {
       <button class="btn btn-line" type="button" id="qrSvg">${ic('download')}<span>SVG</span></button>
       <button class="btn btn-line" type="button" id="qrCopy">${ic('copy')}<span>${T('qrCopyValue')}</span></button>
     </div>
-  </div>
-</div>
-
-<div class="modal top" id="palModal" hidden role="dialog" aria-modal="true" aria-label="${T('search')}">
-  <div class="pal-card">
-    <div class="pal-in">${ic('search')}<input id="palInput" type="text" autocomplete="off" spellcheck="false" placeholder="${T('palPlaceholder')}"><kbd>Esc</kbd></div>
-    <div class="pal-list" id="palList" role="listbox"></div>
   </div>
 </div>
 
@@ -1377,9 +1366,6 @@ button{font-family:inherit}
 .crumbs i{font-style:normal;color:var(--faint)}
 .crumbs b{color:var(--text);font-weight:650;overflow:hidden;text-overflow:ellipsis}
 .top-r{margin-left:auto;display:flex;align-items:center;gap:8px}
-.search{display:flex;align-items:center;gap:9px;height:32px;min-width:250px;padding:0 6px 0 11px;border-radius:9px;border:1px solid var(--line);background:var(--surface);color:var(--faint);font-size:12.5px;cursor:pointer;transition:.15s}
-.search:hover{border-color:var(--line2);color:var(--muted)}
-.search span{flex:1;text-align:left}
 kbd{font-family:var(--sans);font-size:10.5px;font-weight:650;color:var(--muted);padding:3px 7px;border-radius:6px;background:var(--raised);border:1px solid var(--line2)}
 .pill{display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 12px;border-radius:99px;border:1px solid var(--line);background:var(--surface);font-size:12px;font-weight:600;color:var(--text);white-space:nowrap}
 .pill>i{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 var(--ok)}
@@ -1429,7 +1415,7 @@ section,article{scroll-margin-top:calc(var(--top-h) + 16px)}
 .lbl{font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--faint);font-weight:700}
 
 /* ---------- tiles ---------- */
-.tiles{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:var(--gap);margin-bottom:var(--gap)}
+.tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--gap);margin-bottom:var(--gap)}
 .tile{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px 14px 16px;position:relative;overflow:hidden;min-height:108px;transition:border-color .2s}
 .tile:hover{border-color:var(--line2)}
 .tile-h{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
@@ -1446,7 +1432,7 @@ section,article{scroll-margin-top:calc(var(--top-h) + 16px)}
 
 /* ---------- path ---------- */
 .path-card{margin-bottom:var(--gap)}
-.path{position:relative;display:grid;grid-template-columns:minmax(185px,1.05fr) minmax(210px,1.15fr) minmax(190px,1fr) minmax(150px,.85fr);column-gap:clamp(34px,7vw,110px);align-items:center;padding:30px 10px 26px}
+.path{position:relative;display:grid;grid-template-columns:minmax(185px,1.05fr) minmax(210px,1.15fr) minmax(190px,1fr) minmax(150px,.85fr);column-gap:clamp(34px,7vw,110px);align-items:center;padding:18px 10px 14px}
 .path-col{display:flex;flex-direction:column;gap:14px;justify-content:center;position:relative;z-index:1}
 .path-svg{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-index:0}
 .edge-base{fill:none;stroke:var(--line2);stroke-width:1.3}
@@ -1513,9 +1499,6 @@ section,article{scroll-margin-top:calc(var(--top-h) + 16px)}
 .stack em{font-style:normal;font-size:11px;font-weight:650;color:var(--muted);padding:3px 8px;border-radius:6px;background:var(--surface2);border:1px solid var(--line)}
 .stack em:first-child{color:var(--pc);border-color:color-mix(in srgb,var(--pc) 40%,transparent)}
 .stack i{font-style:normal;color:var(--faint);font-size:11px}
-.pc-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px 14px}
-.pc-grid div{min-width:0}
-.pc-grid b{display:block;font-size:13px;font-weight:650;margin-top:2px;font-family:var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pc-uri{display:flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:6px 6px 6px 11px;margin-top:auto}
 html[data-theme=light] .pc-uri{background:var(--surface2)}
 .pc-uri code{flex:1;min-width:0;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1573,7 +1556,6 @@ html[data-theme=light] .well{background:var(--surface2)}
 /* ---------- overlays ---------- */
 .scrim{position:fixed;inset:0;z-index:80;background:rgba(2,2,6,.66);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px);animation:fade .18s}
 .modal{position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:18px;overflow:auto}
-.modal.top{place-items:start center;padding-top:12vh}
 .mcard{width:min(480px,100%);background:var(--surface);border:1px solid var(--line2);border-radius:16px;padding:18px;box-shadow:0 40px 90px -30px rgba(0,0,0,.85);animation:pop .22s cubic-bezier(.2,.9,.25,1)}
 @keyframes pop{from{opacity:0;transform:translateY(12px) scale(.97)}to{opacity:1;transform:none}}
 .mcard header{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
@@ -1597,16 +1579,6 @@ html[data-theme=light] .seg{background:var(--surface2)}
 .select select option{background:var(--surface);color:var(--text)}
 .select .ic{position:absolute;right:9px;width:13px;height:13px;color:var(--faint);pointer-events:none}
 
-.pal-card{width:min(560px,100%);background:var(--surface);border:1px solid var(--line2);border-radius:14px;box-shadow:0 40px 90px -30px rgba(0,0,0,.85);overflow:hidden;animation:pop .2s cubic-bezier(.2,.9,.25,1)}
-.pal-in{display:flex;align-items:center;gap:10px;padding:0 14px;height:48px;border-bottom:1px solid var(--line);color:var(--faint)}
-.pal-in input{flex:1;background:none;border:0;outline:0;color:var(--text);font-size:14px;font-family:inherit}
-.pal-list{padding:6px;max-height:min(52vh,380px);overflow:auto}
-.pal-i{display:flex;align-items:center;gap:11px;height:38px;padding:0 11px;border-radius:8px;cursor:pointer;color:var(--muted);font-size:13px;font-weight:550}
-.pal-i .ic{width:16px;height:16px}
-.pal-i em{margin-left:auto;font-style:normal;font-size:11px;color:var(--faint)}
-.pal-i.is-sel{background:var(--acc-soft);color:var(--text)}
-.pal-i.is-sel .ic{color:var(--acc-fg)}
-.pal-empty{padding:26px;text-align:center;color:var(--faint);font-size:12.5px}
 
 .drawer{position:fixed;top:0;right:0;bottom:0;width:min(340px,100%);z-index:95;background:var(--surface);border-left:1px solid var(--line2);display:flex;flex-direction:column;transform:translateX(102%);visibility:hidden;transition:transform .28s cubic-bezier(.2,.8,.2,1),visibility 0s .28s;box-shadow:-30px 0 70px -30px rgba(0,0,0,.7)}
 .drawer.is-open{transform:none;visibility:visible;transition:transform .28s cubic-bezier(.2,.8,.2,1)}
@@ -1631,11 +1603,11 @@ html[data-theme=light] .seg{background:var(--surface2)}
 
 @keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 .tile,.card,.health{animation:rise .5s cubic-bezier(.2,.8,.2,1) both}
-.tile:nth-child(2){animation-delay:.04s}.tile:nth-child(3){animation-delay:.08s}.tile:nth-child(4){animation-delay:.12s}.tile:nth-child(5){animation-delay:.16s}.tile:nth-child(6){animation-delay:.2s}
+.tile:nth-child(2){animation-delay:.04s}.tile:nth-child(3){animation-delay:.08s}.tile:nth-child(4){animation-delay:.12s}
 
 /* ---------- responsive ---------- */
 @media (max-width:1180px){
-  .tiles{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
   .row3,.row3.n1{grid-template-columns:1fr 1fr}
   .row3 .tel{grid-column:1/-1}
   .row3.n1 .pcard{grid-column:1/-1}
@@ -1646,8 +1618,6 @@ html[data-theme=light] .seg{background:var(--surface2)}
   body.nav-open .side{transform:none}
   .main{margin-left:0}
   .top .menu-btn{display:inline-grid}
-  .search{min-width:0;width:32px;padding:0;justify-content:center}
-  .search span,.search kbd{display:none}
   .pill-brand{display:none}
   .page{padding:22px 16px 48px}
 }
@@ -1667,7 +1637,6 @@ html[data-theme=light] .seg{background:var(--surface2)}
   .health{flex-wrap:wrap}
   .health .btn{margin-left:0}
   .health-t h1{font-size:18px}
-  .pc-grid{grid-template-columns:1fr 1fr}
   .fr{grid-template-columns:96px minmax(0,1fr) 28px}
   .top{padding:0 12px}
   .crumbs span,.crumbs i{display:none}
@@ -1752,9 +1721,7 @@ const TILES=[
   {id:'lat',icon:'activity',k:'tLatency',viz:'spark'},
   {id:'core',icon:'cpu',k:'tCore',viz:'bar'},
   {id:'proto',icon:'layers',k:'tProtocols',viz:'seg'},
-  {id:'port',icon:'network',k:'tPort',viz:'seg'},
-  {id:'tls',icon:'lock',k:'tTls',viz:'bar'},
-  {id:'pay',icon:'box',k:'tPayload',viz:'seg'}
+  {id:'port',icon:'network',k:'tPort',viz:'seg'}
 ];
 function buildTiles(){
   $('#tiles').innerHTML=TILES.map(x=>{
@@ -1793,11 +1760,6 @@ function updateTiles(){
   setText('#ts-proto',D.protocols.map(p=>p.name).join(' · ')||'—');
   set('port',esc(D.port));
   setText('#ts-port',tr('shared'));
-  set('tls',esc(D.tlsTrusted?tr('trusted'):tr('selfSigned')));
-  setText('#ts-tls',D.tlsTrusted?tr('verifyOn'):tr('allowInsecure'));
-  const tb=$('#tb-tls');if(tb)tb.style.background=D.tlsTrusted?'var(--ok)':'var(--warn)';
-  set('pay',esc(D.payloadBytes)+'<small>B</small>');
-  setText('#ts-pay',tr('payloadSub',{n:D.protocols.length}));
   drawSpark();
 }
 
@@ -1820,15 +1782,14 @@ function updateHealth(){
 /* ============================ network path ============================ */
 function renderPath(){
   const nodes=D.protocols.map(p=>{
-    const sub=p.id==='hy2'?'salamander · '+fld(p,'sni'):tr('pathRelay',{p:D.localPort});
-    return '<div class="pnode" id="pn-'+p.id+'" data-accent="'+p.accent+'" data-jump="'+p.id+'"><span class="pn-ic">'+ic(p.id==='hy2'?'rocket':'network')+'</span><div class="pn-t"><span class="lbl">'+esc(p.transport)+' · '+(p.id==='hy2'?'QUIC':'WS')+'</span><b>'+esc(p.name)+'</b><em>'+esc(sub)+'</em></div></div>';
+    return '<div class="pnode" id="pn-'+p.id+'" data-accent="'+p.accent+'" data-jump="'+p.id+'"><span class="pn-ic">'+ic(p.id==='hy2'?'rocket':'network')+'</span><div class="pn-t"><span class="lbl">'+esc(p.transport)+' · '+(p.id==='hy2'?'QUIC':'WS')+'</span><b>'+esc(p.name)+'</b></div></div>';
   }).join('');
   $('#pathWrap').innerHTML=
     '<svg class="path-svg" id="pathSvg" aria-hidden="true"></svg><div class="edge-lbl" id="edgeLbl" hidden></div>'+
-    '<div class="path-col"><div class="pnode" id="pn-client"><span class="pn-ic">'+ic('monitor')+'</span><div class="pn-t"><span class="lbl">'+esc(tr('pathClient'))+'</span><b>'+esc(tr('pathAnyApp'))+'</b><em>'+esc(tr('pathImport'))+'</em></div></div></div>'+
+    '<div class="path-col"><div class="pnode" id="pn-client"><span class="pn-ic">'+ic('monitor')+'</span><div class="pn-t"><span class="lbl">'+esc(tr('pathClient'))+'</span><b>'+esc(tr('pathAnyApp'))+'</b></div></div></div>'+
     '<div class="path-col"><div class="pnode pnode-main" id="pn-port"><span class="pn-ic">'+ic('shield')+'</span><div class="pn-t"><span class="lbl">'+esc(tr('pathThis'))+'</span><b>'+esc(D.brand)+'</b><em>'+esc(D.host)+':'+esc(D.port)+'</em><em id="pnUp"></em></div></div></div>'+
     '<div class="path-col">'+nodes+'</div>'+
-    '<div class="path-col"><div class="pnode" id="pn-net"><span class="pn-ic">'+ic('globe')+'</span><div class="pn-t"><span class="lbl">'+esc(tr('pathOut'))+'</span><b>'+esc(tr('pathInternet'))+'</b><em>'+esc(tr('pathDirect'))+'</em></div></div></div>';
+    '<div class="path-col"><div class="pnode" id="pn-net"><span class="pn-ic">'+ic('globe')+'</span><div class="pn-t"><span class="lbl">'+esc(tr('pathOut'))+'</span><b>'+esc(tr('pathInternet'))+'</b></div></div></div>';
 }
 let edgeKey='';
 function drawEdges(force){
@@ -1910,7 +1871,6 @@ function updateTel(){
 
 /* ============================ protocol cards ============================ */
 const STACK={hy2:['UDP','QUIC','TLS 1.3','Salamander'],vless:['TCP','HTTP','WebSocket','VLESS']};
-const STATS={hy2:['sni','obfs','alpn','bandwidth'],vless:['path','network','encryption','earlyData']};
 function fieldDisp(p,id){
   const f=p.fields.find(x=>x.id===id);if(!f)return '';
   if(f.trans)return tr('valNone');
@@ -1919,12 +1879,10 @@ function fieldDisp(p,id){
 }
 function cardHtml(p){
   const stack=(STACK[p.id]||[]).map(x=>'<em>'+esc(x)+'</em>').join('<i>›</i>');
-  const stats=(STATS[p.id]||[]).map(id=>'<div><span class="lbl">'+esc(tr('fld_'+id))+'</span><b title="'+esc(fieldDisp(p,id))+'">'+esc(fieldDisp(p,id))+'</b></div>').join('');
   return '<article class="card pcard" data-accent="'+p.accent+'" id="node-'+p.id+'">'+
     '<div class="pc-h"><span class="badge">'+esc(p.transport)+'</span><h3>'+esc(p.name)+'</h3><span class="pc-up"><i></i><span>'+esc(tr('up'))+'</span></span><button class="mini" type="button" data-goto="'+p.id+'" aria-label="'+esc(tr('btnDetails'))+'">'+ic('chevr')+'</button></div>'+
-    '<div class="pc-big"><b>'+esc(D.port)+'</b><span>'+esc(tr(p.tagKey))+'</span></div>'+
+    '<div class="pc-big"><b>'+esc(D.port)+'</b></div>'+
     '<div class="stack">'+stack+'</div>'+
-    '<div class="pc-grid">'+stats+'</div>'+
     '<div class="pc-uri"><code data-link="'+p.id+'"></code><button class="mini" type="button" data-copy-link="'+p.id+'" aria-label="'+esc(tr('copyField'))+'">'+ic('copy')+'</button></div>'+
     '<div class="pc-act"><button class="btn btn-solid" type="button" data-copy-link="'+p.id+'">'+ic('copy')+'<span>'+esc(tr('btnCopyLink'))+'</span></button>'+
     '<button class="btn btn-line" type="button" data-qr="'+p.id+'">'+ic('qr')+'<span>QR</span></button>'+
@@ -2273,24 +2231,6 @@ const ACT={
   raw:()=>{window.open(D.subUrl+'?raw=1','_blank','noopener');},
   settings:()=>{closeAll();openDrawer();}
 };
-function palItems(){
-  const items=NAV.map(n=>({label:tr(n.k),hint:tr(n.g),icon:n.icon,run:()=>go(n.id)}));
-  items.push({label:tr('navTel'),hint:tr('grpStatus'),icon:'activity',run:()=>go('telemetry')});
-  [['actCopyUrl','copy','copyUrl'],['actCopyB64','key','copyB64'],['actQr','qr','qr'],['actExport','download','exp'],['actRaw','zap','raw'],['actProbe','refresh','probe'],['actTheme','sun','theme'],['actSecrets','eye','secrets'],['navCustomize','sliders','settings']]
-    .forEach(a=>items.push({label:tr(a[0]),hint:'',icon:a[1],run:ACT[a[2]]}));
-  return items;
-}
-let palList=[],palSel=0;
-function palRender(){
-  const q=$('#palInput').value.trim().toLowerCase();
-  palList=palItems().filter(i=>!q||(i.label+' '+i.hint).toLowerCase().includes(q));
-  if(palSel>=palList.length)palSel=0;
-  $('#palList').innerHTML=palList.length?palList.map((i,n)=>'<div data-pal="'+n+'" class="pal-i'+(n===palSel?' is-sel':'')+'" role="option">'+ic(i.icon)+'<span>'+esc(i.label)+'</span><em>'+esc(i.hint)+'</em></div>').join(''):'<div class="pal-empty">'+esc(tr('palEmpty'))+'</div>';
-  const s=$('#palList .is-sel');if(s&&s.scrollIntoView)s.scrollIntoView({block:'nearest'});
-}
-function palOpen(){$('#palInput').value='';palSel=0;openModal('#palModal');palRender();}
-function palRun(n){const it=palList[n];if(!it)return;closeAll();setTimeout(it.run,30);}
-
 /* ============================ events ============================ */
 document.addEventListener('click',e=>{
   const x=e.target;if(!x||!x.closest)return;
@@ -2326,25 +2266,13 @@ document.addEventListener('click',e=>{
   if((el=x.closest('[data-nav]'))){e.preventDefault();go(el.getAttribute('data-nav'));return;}
   if(x.closest('[data-close]')){closeAll();return;}
   if(x.closest('#menuBtn')){toggleNav(true);return;}
-  if(x.closest('#searchBtn')){palOpen();return;}
   if(x.closest('[data-open-settings]')){ACT.settings();return;}
-  if((el=x.closest('[data-pal]'))){palRun(parseInt(el.getAttribute('data-pal'),10));return;}
   if(x.closest('#qrMini')){openQr('sub');return;}
 });
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeAll();});
 scrim.addEventListener('click',closeAll);
 $('#sideScrim').addEventListener('click',()=>toggleNav(false));
 $$('.modal').forEach(m=>m.addEventListener('click',e=>{if(e.target===m)closeAll();}));
-document.addEventListener('keydown',e=>{
-  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();palOpen();return;}
-  if(e.key==='/'&&!/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement||{}).tagName||'')){e.preventDefault();palOpen();return;}
-  if(e.key==='Escape'){closeAll();return;}
-  if(!$('#palModal').hidden){
-    if(e.key==='ArrowDown'){e.preventDefault();palSel=Math.min(palList.length-1,palSel+1);palRender();}
-    else if(e.key==='ArrowUp'){e.preventDefault();palSel=Math.max(0,palSel-1);palRender();}
-    else if(e.key==='Enter'){e.preventDefault();palRun(palSel);}
-  }
-});
-$('#palInput').addEventListener('input',()=>{palSel=0;palRender();});
 $('#qrTarget').addEventListener('change',renderQr);
 $$('#qrSizeSeg button').forEach(b=>b.addEventListener('click',()=>{
   qrState.size=parseInt(b.getAttribute('data-qrsize'),10);
